@@ -570,7 +570,16 @@ async function dropRoom(env, roomId) {
   for (const row of results || []) {
     await env.FILES.delete(row.id).catch(() => {});
   }
-  await env.DB.prepare('DELETE FROM rooms WHERE id = ?').bind(roomId).run();
+  await env.DB.batch([
+    env.DB.prepare(
+      'DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)',
+    ).bind(roomId),
+    env.DB.prepare('DELETE FROM messages WHERE room_id = ?').bind(roomId),
+    env.DB.prepare('DELETE FROM files WHERE room_id = ?').bind(roomId),
+    env.DB.prepare('DELETE FROM room_keys WHERE room_id = ?').bind(roomId),
+    env.DB.prepare('DELETE FROM members WHERE room_id = ?').bind(roomId),
+    env.DB.prepare('DELETE FROM rooms WHERE id = ?').bind(roomId),
+  ]);
 }
 
 /* ---------------- invite links ---------------- */
