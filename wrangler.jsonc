@@ -15,14 +15,14 @@
     {
       "binding": "DB",
       "database_name": "knot",
-      "database_id": "9c0fc945-58d5-4807-9b28-2bfd34b713e1"
+      "database_id": "528aeb32-d630-4245-adb2-a77d94e08c44"
     }
   ],
 
   "kv_namespaces": [
     {
       "binding": "FILES",
-      "id": "68ca9b0cdccf4be3901f3c17a8a83dc6"
+      "id": "fd0fafb422f44756b482a50130a1a7e5"
     }
   ],
 
