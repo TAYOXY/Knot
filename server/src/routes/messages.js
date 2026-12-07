@@ -60,7 +60,7 @@ router.post('/rooms/:id/messages', requireAuth, (req, res) => {
     if (existing) return res.json({ message: hydrateMessage(existing), duplicate: true });
   }
 
-  const text = typeof body.body === 'string' ? body.body.slice(0, 8000) : '';
+  const text = typeof body.body === 'string' ? body.body.slice(0, 60000) : '';
   let fileId = null;
 
   if (FILE_TYPES.has(type)) {
@@ -70,7 +70,8 @@ router.post('/rooms/:id/messages', requireAuth, (req, res) => {
       return res.status(400).json({ error: 'That attachment is not available here' });
     }
     fileId = file.id;
-  } else if (!text.trim()) {
+  }
+  if (!text) {
     return res.status(400).json({ error: 'Message is empty' });
   }
 
@@ -157,8 +158,8 @@ router.patch('/messages/:id', requireAuth, (req, res) => {
   if (message.sender_id !== req.user.id) return res.status(403).json({ error: 'Not your message' });
   if (!TEXT_TYPES.has(message.type)) return res.status(400).json({ error: 'Only text can be edited' });
 
-  const text = String(req.body?.body || '').slice(0, 8000);
-  if (!text.trim()) return res.status(400).json({ error: 'Message is empty' });
+  const text = String(req.body?.body || '').slice(0, 60000);
+  if (!text) return res.status(400).json({ error: 'Message is empty' });
 
   db.prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?').run(text, now(), message.id);
   const hydrated = hydrateMessage(q.messageById().get(message.id));

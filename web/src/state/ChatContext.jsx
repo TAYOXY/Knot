@@ -9,6 +9,14 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
+import { decryptText, encryptBytes, encryptText } from '../lib/crypto';
+import {
+  createRoomKey,
+  ensureRoomKey,
+  getRoomKey,
+  onKeysChanged,
+  shareRoomKeys,
+} from '../lib/keys';
 import { createSocket } from '../lib/socket';
 import { cacheMessages, readCachedMessages } from '../lib/store';
 import { uid } from '../lib/utils';
@@ -77,6 +85,69 @@ export function mergeMessages(...lists) {
   );
 }
 
+const FILE_TYPES = new Set(['sticker', 'image', 'video', 'audio', 'file']);
+
+async function decodeReply(replyTo, key) {
+  if (!replyTo || !replyTo.body) return replyTo;
+  const plain = await decryptText(key, replyTo.body);
+  if (plain === null) return { ...replyTo, body: '' };
+  if (FILE_TYPES.has(replyTo.type)) {
+    try {
+      const meta = JSON.parse(plain);
+      return { ...replyTo, body: meta.caption || meta.name || '' };
+    } catch {
+      return { ...replyTo, body: '' };
+    }
+  }
+  return { ...replyTo, body: plain };
+}
+
+/**
+ * Turn a server message (ciphertext) into what the UI renders. If we do not
+ * have the room key yet, the message is marked locked instead of showing
+ * gibberish.
+ */
+export async function decodeMessage(message, roomId) {
+  if (!message || message.type === 'system') return message;
+  const key = getRoomKey(roomId);
+  if (message.deleted) return { ...message, locked: !key, body: null };
+
+  let body = null;
+  let file = message.file || null;
+
+  if (message.body) {
+    if (!key) return { ...message, locked: true, body: null };
+    const plain = await decryptText(key, message.body);
+    if (plain === null) return { ...message, locked: true, body: null };
+
+    if (FILE_TYPES.has(message.type)) {
+      try {
+        const meta = JSON.parse(plain);
+        body = meta.caption || null;
+        if (file) {
+          file = {
+            ...file,
+            name: meta.name || 'Attachment',
+            mime: meta.mime || 'application/octet-stream',
+            size: Number(meta.size) || file.size || 0,
+          };
+        }
+      } catch {
+        body = null;
+      }
+    } else {
+      body = plain;
+    }
+  }
+
+  const replyTo = key ? await decodeReply(message.replyTo, key) : message.replyTo;
+  return { ...message, body, file, replyTo, locked: false };
+}
+
+async function decodeList(roomId, list) {
+  return Promise.all((list || []).map((message) => decodeMessage(message, roomId)));
+}
+
 export function ChatProvider({ children }) {
   const { user, token } = useAuth();
   const navigate = useNavigate();
@@ -121,8 +192,18 @@ export function ChatProvider({ children }) {
   const refreshRooms = useCallback(async () => {
     try {
       const data = await api.get('/rooms');
-      setRooms(data.rooms);
-      if (userRef.current?.id) writeCachedRooms(userRef.current.id, data.rooms);
+      await Promise.all(data.rooms.map((room) => ensureRoomKey(room.id).catch(() => null)));
+      const decoded = await Promise.all(
+        data.rooms.map(async (room) => ({
+          ...room,
+          lastMessage: room.lastMessage
+            ? await decodeMessage(room.lastMessage, room.id)
+            : null,
+        })),
+      );
+      setRooms(decoded);
+      if (userRef.current?.id) writeCachedRooms(userRef.current.id, decoded);
+      shareRoomKeys(decoded).catch(() => {});
     } catch {
       /* keep whatever we have; offline mode */
     } finally {
@@ -177,11 +258,13 @@ export function ChatProvider({ children }) {
 
   /* ---------------- incoming messages ---------------- */
 
-  const applyIncoming = useCallback((message) => {
-    if (!message) return;
-    const me = userRef.current;
-    const isMine = message.sender?.id === me?.id;
-    const isActive = activeRef.current === message.roomId;
+  const applyIncoming = useCallback(
+    async (raw) => {
+      if (!raw) return;
+      const message = await decodeMessage(raw, raw.roomId);
+      const me = userRef.current;
+      const isMine = message.sender?.id === me?.id;
+      const isActive = activeRef.current === message.roomId;
 
     setMessages((prev) => {
       const merged = mergeMessages(prev[message.roomId] || [], [message]);
@@ -236,10 +319,12 @@ export function ChatProvider({ children }) {
     }
 
     try {
+      await ensureRoomKey(roomId).catch(() => null);
       const data = await api.get(`/rooms/${roomId}/messages?limit=50`);
+      const decoded = await decodeList(roomId, data.messages);
       setMessages((prev) => {
         const pending = (prev[roomId] || []).filter((m) => m.pending || m.failed);
-        const merged = mergeMessages(data.messages, pending);
+        const merged = mergeMessages(decoded, pending);
         cacheMessages(
           roomId,
           merged.filter((m) => !m.pending),
@@ -278,9 +363,10 @@ export function ChatProvider({ children }) {
       const data = await api.get(
         `/rooms/${roomId}/messages?limit=40&before=${first.createdAt}`,
       );
+      const decoded = await decodeList(roomId, data.messages);
       setMessages((prev) => ({
         ...prev,
-        [roomId]: mergeMessages(data.messages, prev[roomId] || []),
+        [roomId]: mergeMessages(decoded, prev[roomId] || []),
       }));
       setRoomMeta((prev) => ({
         ...prev,
@@ -311,6 +397,16 @@ export function ChatProvider({ children }) {
         replyTo: payload.replyTo || null,
         clientId: optimistic.clientId,
         createdAt: optimistic.createdAt,
+        // Kept locally only, so the queued bubble still renders nicely.
+        plainBody: optimistic.body ?? null,
+        fileMeta: optimistic.file
+          ? {
+              id: optimistic.file.id,
+              name: optimistic.file.name,
+              mime: optimistic.file.mime,
+              size: optimistic.file.size,
+            }
+          : null,
       },
     ]);
   }, []);
@@ -318,7 +414,25 @@ export function ChatProvider({ children }) {
   const sendMessage = useCallback(
     async ({ roomId, type = 'text', body = null, file = null, fileId = null, replyTo = null }) => {
       const me = userRef.current;
+      const key = getRoomKey(roomId);
+      if (!key) throw new Error('This chat has no encryption key on this device yet.');
       const clientId = uid();
+
+      let wireBody;
+      if (FILE_TYPES.has(type)) {
+        wireBody = await encryptText(
+          key,
+          JSON.stringify({
+            name: file?.name || 'Attachment',
+            mime: file?.mime || 'application/octet-stream',
+            size: file?.size || 0,
+            caption: body || null,
+          }),
+        );
+      } else {
+        wireBody = await encryptText(key, body ?? '');
+      }
+
       const optimistic = {
         id: `local-${clientId}`,
         clientId,
@@ -355,7 +469,7 @@ export function ChatProvider({ children }) {
 
       const payload = {
         type,
-        body,
+        body: wireBody,
         fileId: fileId || null,
         replyTo: replyTo?.id || null,
         clientId,
@@ -369,11 +483,12 @@ export function ChatProvider({ children }) {
 
       try {
         const res = await api.post(`/rooms/${roomId}/messages`, payload);
+        const decoded = await decodeMessage(res.message, roomId);
         setMessages((prev) => ({
           ...prev,
-          [roomId]: mergeMessages(prev[roomId] || [], [res.message]),
+          [roomId]: mergeMessages(prev[roomId] || [], [decoded]),
         }));
-        return res.message;
+        return decoded;
       } catch (err) {
         if (err.status === 0) {
           queueForLater(roomId, payload, optimistic);
@@ -408,9 +523,10 @@ export function ChatProvider({ children }) {
           replyTo: item.replyTo,
           clientId: item.clientId,
         });
+        const decoded = await decodeMessage(res.message, item.roomId);
         setMessages((prev) => ({
           ...prev,
-          [item.roomId]: mergeMessages(prev[item.roomId] || [], [res.message]),
+          [item.roomId]: mergeMessages(prev[item.roomId] || [], [decoded]),
         }));
         writeOutbox(
           me.id,
@@ -452,6 +568,7 @@ export function ChatProvider({ children }) {
         roomId: message.roomId,
         type: message.type,
         body: message.body,
+        file: message.file || null,
         fileId: message.file?.id,
         replyTo: null,
       }).catch(() => {});
@@ -464,10 +581,11 @@ export function ChatProvider({ children }) {
   const toggleReaction = useCallback(async (message, emoji) => {
     try {
       const res = await api.post(`/messages/${message.id}/react`, { emoji });
+      const decoded = await decodeMessage(res.message, message.roomId);
       setMessages((prev) => ({
         ...prev,
         [message.roomId]: (prev[message.roomId] || []).map((m) =>
-          m.id === message.id ? res.message : m,
+          m.id === message.id ? { ...decoded, body: m.body, file: m.file, replyTo: m.replyTo } : m,
         ),
       }));
     } catch (err) {
@@ -477,13 +595,19 @@ export function ChatProvider({ children }) {
 
   const editMessage = useCallback(
     async (message, body) => {
-      const res = await api.patch(`/messages/${message.id}`, { body });
+      const key = getRoomKey(message.roomId);
+      if (!key) throw new Error('This chat has no encryption key on this device yet.');
+      const res = await api.patch(`/messages/${message.id}`, {
+        body: await encryptText(key, body),
+      });
+      const decoded = await decodeMessage(res.message, message.roomId);
       setMessages((prev) => ({
         ...prev,
         [message.roomId]: (prev[message.roomId] || []).map((m) =>
-          m.id === message.id ? res.message : m,
+          m.id === message.id ? decoded : m,
         ),
       }));
+      return decoded;
     },
     [],
   );
@@ -492,10 +616,11 @@ export function ChatProvider({ children }) {
     async (message) => {
       try {
         const res = await api.del(`/messages/${message.id}`);
+        const decoded = await decodeMessage(res.message, message.roomId);
         setMessages((prev) => ({
           ...prev,
           [message.roomId]: (prev[message.roomId] || []).map((m) =>
-            m.id === message.id ? res.message : m,
+            m.id === message.id ? decoded : m,
           ),
         }));
       } catch (err) {
@@ -508,11 +633,25 @@ export function ChatProvider({ children }) {
   /* ---------------- uploading ---------------- */
 
   const uploadFile = useCallback(async (file, roomId) => {
+    const key = getRoomKey(roomId);
+    if (!key) throw new Error('This chat has no encryption key on this device yet.');
+    const plain = new Uint8Array(await file.arrayBuffer());
+    const encrypted = await encryptBytes(key, plain);
     const form = new FormData();
-    form.append('file', file);
+    form.append(
+      'file',
+      new Blob([encrypted], { type: 'application/octet-stream' }),
+      'encrypted.bin',
+    );
     form.append('roomId', roomId);
     const res = await api.upload('/upload', form);
-    return res.file;
+    // Hand back the original metadata: it travels inside the encrypted body.
+    return {
+      ...res.file,
+      name: file.name,
+      mime: file.type || 'application/octet-stream',
+      size: file.size,
+    };
   }, []);
 
   /* ---------------- typing ---------------- */
@@ -525,6 +664,7 @@ export function ChatProvider({ children }) {
 
   const createRoom = useCallback(async ({ name, kind, passphrase }) => {
     const data = await api.post('/rooms', { name, kind, passphrase });
+    await createRoomKey(data.room.id);
     setRooms((prev) => {
       if (prev.some((r) => r.id === data.room.id)) return prev;
       return [data.room, ...prev];
@@ -634,8 +774,8 @@ export function ChatProvider({ children }) {
           clientId: item.clientId,
           roomId: item.roomId,
           type: item.type,
-          body: item.body,
-          file: null,
+          body: item.plainBody ?? null,
+          file: item.fileMeta || null,
           replyTo: null,
           sender: user,
           createdAt: item.createdAt,
@@ -648,6 +788,21 @@ export function ChatProvider({ children }) {
       return next;
     });
   }, [user?.id]);
+
+  /* Re-render and retry decryption whenever a room key arrives. */
+  const [keyEpoch, setKeyEpoch] = useState(0);
+  useEffect(
+    () =>
+      onKeysChanged(() => {
+        setKeyEpoch((value) => value + 1);
+        for (const [roomId, list] of Object.entries(messagesRef.current)) {
+          if (getRoomKey(roomId) && list.some((m) => m.locked)) {
+            loadMessages(roomId, { force: true });
+          }
+        }
+      }),
+    [loadMessages],
+  );
 
   /* clear unread counter in the tab title */
   const unreadTotal = useMemo(
@@ -692,6 +847,8 @@ export function ChatProvider({ children }) {
       sendTyping,
       createRoom,
       unreadTotal,
+      keyEpoch,
+      getRoomKey,
       isOnlineIn: (roomId, userId) => (presence[roomId] || []).includes(userId),
     }),
     [
@@ -718,6 +875,7 @@ export function ChatProvider({ children }) {
       sendTyping,
       createRoom,
       unreadTotal,
+      keyEpoch,
     ],
   );
 

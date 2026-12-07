@@ -1,5 +1,5 @@
 /* Knot service worker — app shell + media caching, no build step needed. */
-const VERSION = 'knot-v1';
+const VERSION = 'knot-v2';
 const SHELL = ['/', '/app', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -30,7 +30,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/socket.io')) return;
+  if (url.pathname.startsWith('/ws')) return;
 
   // Uploaded media: instant from cache, fill on first view.
   if (isMedia(url.pathname)) {

@@ -54,7 +54,7 @@ if (hasClient) {
     }),
   );
   app.get('*', (req, res, next) => {
-    if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) return next();
+    if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
     res.setHeader(
       'Content-Security-Policy',
       [

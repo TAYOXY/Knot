@@ -7,28 +7,11 @@ import { db, publicFile, q } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { id, now } from '../util.js';
 
-const EXT_BY_MIME = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-  'image/avif': 'avif',
-  'audio/webm': 'webm',
-  'audio/ogg': 'ogg',
-  'audio/mpeg': 'mp3',
-  'audio/mp4': 'm4a',
-  'audio/x-m4a': 'm4a',
-  'audio/wav': 'wav',
-  'audio/x-wav': 'wav',
-  'video/mp4': 'mp4',
-  'video/webm': 'webm',
-  'video/quicktime': 'mov',
-  'application/pdf': 'pdf',
-  'text/plain': 'txt',
-  'application/zip': 'zip',
-};
-
-const INLINE = /^(image\/(png|jpe?g|gif|webp|avif)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|text\/plain)$/i;
+/*
+ * Attachments are end-to-end encrypted by the browser before they get here, so
+ * the server only ever sees opaque bytes. Names, MIME types and captions live
+ * inside the encrypted message body, not in this table.
+ */
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
@@ -42,16 +25,6 @@ const upload = multer({
 
 const router = Router();
 
-function safeName(original) {
-  const base = path.basename(String(original || 'file'));
-  const cleaned = base
-    .replace(/[\u0000-\u001f\u007f]/g, '')
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .trim()
-    .slice(0, 160);
-  return cleaned || 'file';
-}
-
 router.post('/upload', requireAuth, (req, res, next) => {
   upload.single('file')(req, res, (err) => {
     if (err) return next(err);
@@ -63,18 +36,16 @@ router.post('/upload', requireAuth, (req, res, next) => {
       return res.status(403).json({ error: 'You are not in that chat' });
     }
 
-    const mime = String(req.file.mimetype || 'application/octet-stream').toLowerCase();
-    const ext = EXT_BY_MIME[mime] || (mime.startsWith('image/') ? 'img' : 'bin');
-    const finalName = `${id()}.${ext}`;
+    const finalName = `${id()}.bin`;
     const finalPath = path.join(UPLOAD_DIR, finalName);
     fs.renameSync(req.file.path, finalPath);
 
     const record = {
-      id: path.basename(finalName, `.${ext}`),
+      id: path.basename(finalName, '.bin'),
       room_id: roomId,
       uploader_id: req.user.id,
-      name: safeName(req.file.originalname),
-      mime,
+      name: 'encrypted',
+      mime: 'application/octet-stream',
       size: req.file.size,
       path: finalName,
       created_at: now(),
@@ -111,19 +82,15 @@ router.get('/files/:id', (req, res) => {
     return res.status(404).json({ error: 'File not found' });
   }
 
-  const inline = INLINE.test(file.mime);
-  const filename = encodeURIComponent(file.name);
   const headers = {
-    'Content-Type': file.mime,
+    'Content-Type': 'application/octet-stream',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'private, max-age=31536000, immutable',
-    'Content-Disposition': inline
-      ? `inline; filename*=UTF-8''${filename}`
-      : `attachment; filename*=UTF-8''${filename}`,
+    'Content-Disposition': 'attachment; filename="encrypted.bin"',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
   };
-  if (!inline) headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
 
-  res.sendFile(abs, { headers, acceptRanges: true, dotfiles: 'deny' }, (err) => {
+  res.sendFile(abs, { headers, dotfiles: 'deny' }, (err) => {
     if (err && !res.headersSent) res.status(404).end();
   });
 });

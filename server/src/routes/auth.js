@@ -11,10 +11,17 @@ import {
 
 const router = Router();
 
+/** Opaque client-side key material, stored verbatim. */
+function keyMaterial(value, max) {
+  return typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
+}
+
 router.post('/register', (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   const displayName = cleanName(req.body?.displayName);
+  const publicKey = keyMaterial(req.body?.publicKey, 4000);
+  const sealedPrivateKey = keyMaterial(req.body?.sealedPrivateKey, 8000);
 
   if (!isEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
   if (password.length < 8)
@@ -30,12 +37,15 @@ router.post('/register', (req, res) => {
     display_name: displayName,
     avatar_hue: hueFor(email),
     is_guest: 0,
+    public_key: publicKey,
+    sealed_private_key: sealedPrivateKey,
     created_at: now(),
   };
 
   db.prepare(
-    `INSERT INTO users (id, email, password_hash, display_name, avatar_hue, is_guest, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO users
+       (id, email, password_hash, display_name, avatar_hue, is_guest, public_key, sealed_private_key, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     user.id,
     user.email,
@@ -43,6 +53,8 @@ router.post('/register', (req, res) => {
     user.display_name,
     user.avatar_hue,
     user.is_guest,
+    user.public_key,
+    user.sealed_private_key,
     user.created_at,
   );
 
@@ -95,6 +107,10 @@ router.post('/upgrade', requireAuth, (req, res) => {
 
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
+  const publicKey = keyMaterial(req.body?.publicKey, 4000) || req.user.public_key;
+  const sealedPrivateKey =
+    keyMaterial(req.body?.sealedPrivateKey, 8000) || req.user.sealed_private_key;
+
   if (!isEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
   if (password.length < 8)
     return res.status(400).json({ error: 'Use at least 8 characters for your password.' });
@@ -102,10 +118,41 @@ router.post('/upgrade', requireAuth, (req, res) => {
     return res.status(409).json({ error: 'That email is already used by another account.' });
 
   db.prepare(
-    'UPDATE users SET email = ?, password_hash = ?, is_guest = 0 WHERE id = ?',
-  ).run(email, hashSecret(password), req.user.id);
+    `UPDATE users SET email = ?, password_hash = ?, is_guest = 0,
+       public_key = ?, sealed_private_key = ? WHERE id = ?`,
+  ).run(email, hashSecret(password), publicKey, sealedPrivateKey, req.user.id);
 
   res.json({ user: publicUser(q.userById().get(req.user.id), { withEmail: true }) });
+});
+
+/* ---------------- encryption identity ---------------- */
+
+router.get('/identity', requireAuth, (req, res) => {
+  res.json({
+    publicKey: req.user.public_key || null,
+    privateKey: req.user.sealed_private_key || null,
+  });
+});
+
+/**
+ * Store (or update) this account's public identity key and the private key
+ * sealed with the account password. The server cannot read either value in a
+ * useful way; the private half is AES-GCM encrypted in the browser.
+ */
+router.put('/identity', requireAuth, (req, res) => {
+  const publicKey = keyMaterial(req.body?.publicKey, 4000) || req.user.public_key || null;
+  const sealedPrivateKey =
+    keyMaterial(req.body?.privateKey, 8000) ||
+    keyMaterial(req.body?.sealedPrivateKey, 8000) ||
+    req.user.sealed_private_key ||
+    null;
+
+  db.prepare('UPDATE users SET public_key = ?, sealed_private_key = ? WHERE id = ?').run(
+    publicKey,
+    sealedPrivateKey,
+    req.user.id,
+  );
+  res.json({ ok: true, publicKey });
 });
 
 export default router;

@@ -1,5 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api, getToken, setToken } from '../lib/api';
+import {
+  createSealedIdentity,
+  createGuestIdentity,
+  initKeys,
+  publishGuestIdentity,
+  rememberIdentity,
+  sealCurrentIdentity,
+  unlockIdentity,
+} from '../lib/keys';
 
 const AuthCtx = createContext(null);
 
@@ -37,11 +46,14 @@ export function AuthProvider({ children }) {
     if (session.user) {
       setUser(session.user);
       saveCachedUser(session.user);
+      initKeys(session.user);
     }
   }, []);
 
   useEffect(() => {
     let alive = true;
+    const cached = getToken() ? readCachedUser() : null;
+    if (cached?.id) initKeys(cached);
     if (!getToken()) {
       setReady(true);
       return () => {
@@ -54,6 +66,7 @@ export function AuthProvider({ children }) {
         if (!alive) return;
         setUser(data.user);
         saveCachedUser(data.user);
+        initKeys(data.user);
       })
       .catch((err) => {
         if (!alive) return;
@@ -63,6 +76,7 @@ export function AuthProvider({ children }) {
         setTokenState(null);
         setUser(null);
         saveCachedUser(null);
+        initKeys(null);
       })
       .finally(() => {
         if (alive) setReady(true);
@@ -78,6 +92,7 @@ export function AuthProvider({ children }) {
       setTokenState(null);
       setUser(null);
       saveCachedUser(null);
+      initKeys(null);
     };
     window.addEventListener('knot:unauthorized', onUnauthorized);
     return () => window.removeEventListener('knot:unauthorized', onUnauthorized);
@@ -87,6 +102,12 @@ export function AuthProvider({ children }) {
     async (email, password) => {
       const session = await api.post('/auth/login', { email, password });
       applySession(session);
+      try {
+        await unlockIdentity(session.user, password);
+      } catch (err) {
+        // The account is usable, but message history needs the right password.
+        console.warn('Knot: encryption keys could not be unlocked.', err);
+      }
       return session.user;
     },
     [applySession],
@@ -94,8 +115,16 @@ export function AuthProvider({ children }) {
 
   const register = useCallback(
     async ({ email, password, displayName }) => {
-      const session = await api.post('/auth/register', { email, password, displayName });
+      const identity = await createSealedIdentity(password);
+      const session = await api.post('/auth/register', {
+        email,
+        password,
+        displayName,
+        publicKey: identity.publicKey,
+        sealedPrivateKey: identity.sealed,
+      });
       applySession(session);
+      rememberIdentity(session.user, identity);
       return session.user;
     },
     [applySession],
@@ -111,12 +140,19 @@ export function AuthProvider({ children }) {
     setTokenState(null);
     setUser(null);
     saveCachedUser(null);
+    initKeys(null);
   }, []);
 
   const joinAsGuest = useCallback(
     async ({ code, displayName, passphrase }) => {
-      const session = await api.post(`/invite/${code}/join`, { displayName, passphrase });
+      const identity = await createGuestIdentity();
+      const session = await api.post(`/invite/${code}/join`, {
+        displayName,
+        passphrase,
+        publicKey: identity.publicKey,
+      });
       applySession(session);
+      await publishGuestIdentity(session.user, identity);
       return session;
     },
     [applySession],
@@ -130,7 +166,20 @@ export function AuthProvider({ children }) {
   }, []);
 
   const upgradeAccount = useCallback(async ({ email, password }) => {
-    const data = await api.post('/auth/upgrade', { email, password });
+    let identity;
+    try {
+      identity = await sealCurrentIdentity(password);
+    } catch {
+      identity = await createSealedIdentity(password);
+    }
+    const data = await api.post('/auth/upgrade', {
+      email,
+      password,
+      publicKey: identity.publicKey,
+      sealedPrivateKey: identity.sealed,
+    });
+    if (identity.privateKey) rememberIdentity(data.user, identity);
+    else initKeys(data.user);
     setUser(data.user);
     saveCachedUser(data.user);
     return data.user;

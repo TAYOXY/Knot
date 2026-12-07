@@ -1,133 +1,209 @@
-import { Server } from 'socket.io';
+import { WebSocketServer } from 'ws';
 import { COOKIE_NAME } from './config.js';
-import { db, q, hydrateMessage } from './db.js';
+import { db, q } from './db.js';
 import { parseCookies, verifyToken } from './util.js';
 
-let io = null;
-const socketsByUser = new Map(); // userId -> Set<socketId>
+/*
+ * Native WebSocket realtime. The same tiny frame protocol ({event, data}) is
+ * used by the Cloudflare Durable Object, so the browser client is identical in
+ * both deployments.
+ */
 
-export const getIO = () => io;
-export const emitToRoom = (roomId, event, payload) => {
-  io?.to(`room:${roomId}`).emit(event, payload);
-};
-export const emitToUser = (userId, event, payload) => {
-  io?.to(`user:${userId}`).emit(event, payload);
-};
+let wss = null;
+const socketsByUser = new Map(); // userId -> Set<ws>
+const allSockets = new Set();
 
+export const getIO = () => wss;
 export const isOnline = (userId) => (socketsByUser.get(userId)?.size || 0) > 0;
+
+function send(ws, event, data) {
+  if (ws.readyState === 1) {
+    try {
+      ws.send(JSON.stringify({ event, data }));
+    } catch {
+      /* socket went away */
+    }
+  }
+}
+
+function broadcastRoom(roomId, event, data, except = null) {
+  for (const ws of allSockets) {
+    if (ws === except || !ws.user || !ws.rooms?.has(roomId)) continue;
+    send(ws, event, data);
+  }
+}
+
+function broadcastUser(userId, event, data) {
+  for (const ws of socketsByUser.get(userId) || []) send(ws, event, data);
+}
+
+export const emitToRoom = (roomId, event, payload) => broadcastRoom(roomId, event, payload);
+export const emitToUser = (userId, event, payload) => broadcastUser(userId, event, payload);
 
 function roomsForUser(userId) {
   return db.prepare('SELECT room_id FROM members WHERE user_id = ?').all(userId).map((r) => r.room_id);
 }
 
-export function initRealtime(httpServer) {
-  io = new Server(httpServer, {
-    cors: { origin: true, credentials: true },
-    maxHttpBufferSize: 1e6,
-  });
+function attach(ws, user) {
+  ws.user = user;
+  ws.rooms = new Set(roomsForUser(user.id));
+  if (!socketsByUser.has(user.id)) socketsByUser.set(user.id, new Set());
+  socketsByUser.get(user.id).add(ws);
+  allSockets.add(ws);
 
-  io.use((socket, next) => {
-    const token =
-      socket.handshake.auth?.token || parseCookies(socket.handshake.headers.cookie)[COOKIE_NAME];
-    const payload = verifyToken(token);
-    if (!payload) return next(new Error('unauthorized'));
-    const user = q.userById().get(payload.sub);
-    if (!user) return next(new Error('unauthorized'));
-    socket.data.user = user;
-    return next();
-  });
+  const presence = {};
+  for (const roomId of ws.rooms) {
+    presence[roomId] = [...socketsByUser.keys()].filter(
+      (uid) => uid !== user.id && isOnline(uid) && !!q.membership().get(roomId, uid),
+    );
+  }
+  send(ws, 'ready', { userId: user.id });
+  send(ws, 'presence:init', { presence });
 
-  io.on('connection', (socket) => {
-    const user = socket.data.user;
-    socket.join(`user:${user.id}`);
+  for (const roomId of ws.rooms) {
+    broadcastRoom(
+      roomId,
+      'presence:update',
+      { roomId, userId: user.id, online: true, name: user.display_name },
+      ws,
+    );
+  }
+}
 
-    if (!socketsByUser.has(user.id)) socketsByUser.set(user.id, new Set());
-    socketsByUser.get(user.id).add(socket.id);
-
-    const roomIds = roomsForUser(user.id);
-    const presence = {};
-    for (const roomId of roomIds) {
-      socket.join(`room:${roomId}`);
-      presence[roomId] = [...socketsByUser.keys()].filter((uid) => {
-        if (!isOnline(uid) || uid === user.id) return false;
-        return !!q.membership().get(roomId, uid);
-      });
-    }
-    socket.emit('presence:init', { presence });
-
-    for (const roomId of roomIds) {
-      socket.to(`room:${roomId}`).emit('presence:update', {
-        roomId,
-        userId: user.id,
-        online: true,
-        name: user.display_name,
-      });
-    }
-
-    socket.on('typing', (payload = {}) => {
-      const roomId = String(payload.roomId || '');
-      if (!roomId || !q.membership().get(roomId, user.id)) return;
-      socket.to(`room:${roomId}`).emit('typing', {
-        roomId,
-        userId: user.id,
-        name: user.display_name,
-        typing: !!payload.typing,
-      });
-    });
-
-    socket.on('room:join', (payload = {}) => {
-      const roomId = String(payload.roomId || '');
-      if (!roomId || !q.membership().get(roomId, user.id)) return;
-      socket.join(`room:${roomId}`);
-
-      for (const uid of socketsByUser.keys()) {
-        if (uid !== user.id && isOnline(uid) && q.membership().get(roomId, uid)) {
-          socket.emit('presence:update', { roomId, userId: uid, online: true });
-        }
+function detach(ws) {
+  if (!ws.user) return;
+  const user = ws.user;
+  const set = socketsByUser.get(user.id);
+  if (set) {
+    set.delete(ws);
+    if (set.size === 0) {
+      socketsByUser.delete(user.id);
+      for (const roomId of ws.rooms || []) {
+        broadcastRoom(roomId, 'presence:update', {
+          roomId,
+          userId: user.id,
+          online: false,
+          name: user.display_name,
+        });
       }
-      socket.to(`room:${roomId}`).emit('presence:update', {
-        roomId,
-        userId: user.id,
-        online: true,
-        name: user.display_name,
-      });
-    });
+    }
+  }
+  allSockets.delete(ws);
+  ws.user = null;
+}
 
-    socket.on('message:read', (payload = {}) => {
-      const roomId = String(payload.roomId || '');
-      const at = Number(payload.at || Date.now());
-      if (!roomId || !q.membership().get(roomId, user.id)) return;
-      db.prepare(
-        `UPDATE members SET last_read_at = ?
-         WHERE room_id = ? AND user_id = ? AND last_read_at < ?`,
-      ).run(at, roomId, user.id, at);
-      socket.to(`room:${roomId}`).emit('read:update', {
-        roomId,
-        userId: user.id,
-        at,
-      });
-    });
+export function initRealtime(httpServer) {
+  wss = new WebSocketServer({ noServer: true, maxPayload: 1e6 });
 
-    socket.on('disconnect', () => {
-      const set = socketsByUser.get(user.id);
-      if (set) {
-        set.delete(socket.id);
-        if (set.size === 0) {
-          socketsByUser.delete(user.id);
-          for (const roomId of roomIds) {
-            io.to(`room:${roomId}`).emit('presence:update', {
-              roomId,
-              userId: user.id,
-              online: false,
-              name: user.display_name,
-            });
+  httpServer.on('upgrade', (req, socket, head) => {
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch {
+      return socket.destroy();
+    }
+    if (url.pathname !== '/ws') return socket.destroy();
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+      const token =
+        url.searchParams.get('token') || parseCookies(req.headers.cookie || '')[COOKIE_NAME];
+      const ready = token ? attachFromToken(ws, token) : false;
+      if (!ready) {
+        // Allow a first-frame auth instead of a query token.
+        ws.authTimer = setTimeout(() => {
+          if (!ws.user) ws.close(4401, 'unauthorized');
+        }, 10000);
+      }
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    ws.rooms = new Set();
+
+    ws.on('message', (raw) => {
+      let frame;
+      try {
+        frame = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+      if (!frame || typeof frame.event !== 'string') return;
+
+      if (frame.event === 'auth') {
+        if (ws.user) return;
+        clearTimeout(ws.authTimer);
+        const ok = attachFromToken(ws, frame.data?.token);
+        if (!ok) ws.close(4401, 'unauthorized');
+        return;
+      }
+
+      if (!ws.user) return;
+      const user = ws.user;
+      const data = frame.data || {};
+
+      if (frame.event === 'typing') {
+        const roomId = String(data.roomId || '');
+        if (!roomId || !q.membership().get(roomId, user.id)) return;
+        broadcastRoom(
+          roomId,
+          'typing',
+          { roomId, userId: user.id, name: user.display_name, typing: !!data.typing },
+          ws,
+        );
+        return;
+      }
+
+      if (frame.event === 'room:join') {
+        const roomId = String(data.roomId || '');
+        if (!roomId || !q.membership().get(roomId, user.id)) return;
+        ws.rooms.add(roomId);
+        for (const uid of socketsByUser.keys()) {
+          if (uid !== user.id && isOnline(uid) && q.membership().get(roomId, uid)) {
+            send(ws, 'presence:update', { roomId, userId: uid, online: true });
           }
         }
+        broadcastRoom(
+          roomId,
+          'presence:update',
+          { roomId, userId: user.id, online: true, name: user.display_name },
+          ws,
+        );
+        return;
       }
+
+      if (frame.event === 'message:read') {
+        const roomId = String(data.roomId || '');
+        const at = Number(data.at || Date.now());
+        if (!roomId || !q.membership().get(roomId, user.id)) return;
+        db.prepare(
+          `UPDATE members SET last_read_at = ?
+           WHERE room_id = ? AND user_id = ? AND last_read_at < ?`,
+        ).run(at, roomId, user.id, at);
+        broadcastRoom(roomId, 'read:update', { roomId, userId: user.id, at }, ws);
+      }
+    });
+
+    ws.on('close', () => {
+      clearTimeout(ws.authTimer);
+      detach(ws);
+    });
+    ws.on('error', () => {
+      clearTimeout(ws.authTimer);
+      detach(ws);
     });
   });
 
-  return io;
+  return wss;
+}
+
+function attachFromToken(ws, token) {
+  const payload = verifyToken(token);
+  if (!payload) return false;
+  const user = q.userById().get(payload.sub);
+  if (!user) return false;
+  attach(ws, user);
+  return true;
 }
 
 /** Re-broadcast a freshly hydrated message to a room. */
@@ -138,5 +214,3 @@ export function broadcastMessage(message) {
 export function broadcastMessageUpdate(message) {
   emitToRoom(message.roomId, 'message:update', { message });
 }
-
-export { hydrateMessage };

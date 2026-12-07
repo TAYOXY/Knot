@@ -1,6 +1,8 @@
 node_modules/
 data/
 web/dist/
+.wrangler/
+.dev.vars
 *.log
 .env
 .env.local

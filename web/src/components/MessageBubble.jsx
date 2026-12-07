@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { QUICK_REACTIONS } from '../lib/emoji';
+import { downloadDecrypted, useDecryptedUrl } from '../lib/media';
 import {
   cx,
   fileKind,
@@ -54,8 +55,7 @@ function FileCard({ file, mine }) {
   return (
     <a
       href={file.url}
-      target="_blank"
-      rel="noreferrer noopener"
+      download={file.name}
       className={cx(
         'flex min-w-[210px] max-w-[300px] items-center gap-3 rounded-xl px-2.5 py-2 transition',
         mine ? 'bg-ink-950/10 hover:bg-ink-950/15' : 'bg-white/5 hover:bg-white/10',
@@ -77,10 +77,41 @@ function FileCard({ file, mine }) {
   );
 }
 
+/** Fetch, decrypt and render an attachment's contents. */
+function Decrypted({ file, roomKey, mine, compact = false, children }) {
+  const { url, error } = useDecryptedUrl(file, roomKey);
+  if (error) {
+    return (
+      <div
+        className={cx(
+          'flex items-center gap-2 px-3.5 py-2.5 text-xs',
+          mine ? 'text-ink-950/70' : 'text-rose-300',
+        )}
+      >
+        <Icon name="lock" size={13} /> {error}
+      </div>
+    );
+  }
+  if (!url) {
+    return (
+      <div
+        className={cx(
+          'flex items-center justify-center px-6',
+          compact ? 'h-28 w-48' : 'h-40 w-56',
+        )}
+      >
+        <span className="h-5 w-5 animate-spin rounded-full border-2 border-mint-400 border-t-transparent" />
+      </div>
+    );
+  }
+  return children(url);
+}
+
 export default function MessageBubble({
   message,
   mine,
   me,
+  roomKey,
   showAvatar = false,
   showName = false,
   readByAll = false,
@@ -262,14 +293,21 @@ export default function MessageBubble({
                   <Icon name="copy" size={15} /> Copy text
                 </button>
               ) : null}
-              {file ? (
-                <a
-                  href={file.url}
-                  download={file.name}
+              {file && !message.locked ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setMenuOpen(false);
+                    try {
+                      await downloadDecrypted(file, roomKey);
+                    } catch {
+                      /* ignore */
+                    }
+                  }}
                   className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-mist-200 hover:bg-white/6"
                 >
                   <Icon name="download" size={15} /> Download
-                </a>
+                </button>
               ) : null}
               {mine && !message.deleted && (message.type === 'text' || message.type === 'emoji') ? (
                 <button
@@ -306,19 +344,29 @@ export default function MessageBubble({
                 <Icon name="trash" size={14} /> Message deleted
               </div>
             </div>
-          ) : isSticker ? (
-            <button
-              type="button"
-              onClick={() => file && onOpenImage?.(file.url, file.name)}
-              className="block p-0.5 transition hover:scale-[1.03]"
-            >
-              <img
-                src={file?.url}
-                alt="Sticker"
-                className="h-36 w-36 object-contain drop-shadow-[0_10px_20px_rgba(0,0,0,0.45)] sm:h-40 sm:w-40"
-                loading="lazy"
-              />
-            </button>
+          ) : message.locked ? (
+            <div className={cx('bubble-shadow overflow-hidden rounded-2xl', bubbleClass)}>
+              <div className="flex items-center gap-2 px-3.5 py-2.5 text-[13px] italic opacity-70">
+                <Icon name="lock" size={14} /> Encrypted — waiting for this chat's key
+              </div>
+            </div>
+          ) : isSticker && file ? (
+            <Decrypted file={file} roomKey={roomKey} mine={mine} compact>
+              {(src) => (
+                <button
+                  type="button"
+                  onClick={() => onOpenImage?.(src, file.name)}
+                  className="block p-0.5 transition hover:scale-[1.03]"
+                >
+                  <img
+                    src={src}
+                    alt="Sticker"
+                    className="h-36 w-36 object-contain drop-shadow-[0_10px_20px_rgba(0,0,0,0.45)] sm:h-40 sm:w-40"
+                    loading="lazy"
+                  />
+                </button>
+              )}
+            </Decrypted>
           ) : emojiOnly ? (
             <div className="select-none px-1 py-0.5 text-[42px] leading-tight emoji">{message.body}</div>
           ) : (
@@ -364,40 +412,59 @@ export default function MessageBubble({
                   ) : null}
 
                   {message.type === 'image' && file ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenImage?.(file.url, file.name)}
-                      className="block"
-                    >
-                      <img
-                        src={file.url}
-                        alt={file.name}
-                        className="max-h-[320px] w-auto max-w-full object-cover"
-                        loading="lazy"
-                      />
-                    </button>
+                    <Decrypted file={file} roomKey={roomKey} mine={mine} compact>
+                      {(src) => (
+                        <button
+                          type="button"
+                          onClick={() => onOpenImage?.(src, file.name)}
+                          className="block"
+                        >
+                          <img
+                            src={src}
+                            alt={file.name}
+                            className="max-h-[320px] w-auto max-w-full object-cover"
+                            loading="lazy"
+                          />
+                        </button>
+                      )}
+                    </Decrypted>
                   ) : null}
 
                   {message.type === 'video' && file ? (
-                    <video
-                      src={file.url}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className={cx('max-h-[340px] w-full bg-black', message.body ? '' : 'rounded-b-2xl')}
-                    />
+                    <Decrypted file={file} roomKey={roomKey} mine={mine} compact>
+                      {(src) => (
+                        <video
+                          src={src}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          className={cx(
+                            'max-h-[340px] w-full bg-black',
+                            message.body ? '' : 'rounded-b-2xl',
+                          )}
+                        />
+                      )}
+                    </Decrypted>
                   ) : null}
 
                   {message.type === 'audio' && file ? (
-                    <div className="px-2 py-2">
-                      <AudioPlayer src={file.url} mine={mine} />
-                    </div>
+                    <Decrypted file={file} roomKey={roomKey} mine={mine} compact>
+                      {(src) => (
+                        <div className="px-2 py-2">
+                          <AudioPlayer src={src} mine={mine} />
+                        </div>
+                      )}
+                    </Decrypted>
                   ) : null}
 
                   {message.type === 'file' && file ? (
-                    <div className="p-1.5">
-                      <FileCard file={file} mine={mine} />
-                    </div>
+                    <Decrypted file={file} roomKey={roomKey} mine={mine} compact>
+                      {(src) => (
+                        <div className="p-1.5">
+                          <FileCard file={{ ...file, url: src }} mine={mine} />
+                        </div>
+                      )}
+                    </Decrypted>
                   ) : null}
 
                   {message.body && !isMedia ? (

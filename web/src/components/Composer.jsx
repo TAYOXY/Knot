@@ -4,7 +4,7 @@ import EmojiPicker from './EmojiPicker';
 import Icon from './Icon';
 import StickerMaker from './StickerMaker';
 
-const MAX_BYTES = 50 * 1024 * 1024;
+const MAX_BYTES = 20 * 1024 * 1024;
 
 function kindForFile(file) {
   if (isImage(file.type)) return 'image';
@@ -168,7 +168,7 @@ export default function Composer({
   const uploadAndSend = async (file, forcedType) => {
     if (!file) return;
     if (file.size > MAX_BYTES) {
-      notify?.(`"${file.name}" is bigger than 50 MB.`, 'error');
+      notify?.(`"${file.name}" is bigger than 20 MB.`, 'error');
       return;
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {

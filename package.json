@@ -14,15 +14,23 @@
     "dev:web": "npm --workspace web run dev",
     "build": "npm --workspace web run build",
     "start": "npm --workspace server run start",
-    "preview": "npm run build && npm run start"
+    "preview": "npm run build && npm run start",
+    "worker:dev": "npm run build && wrangler dev",
+    "worker:deploy": "npm run build && wrangler deploy",
+    "db:init": "wrangler d1 execute knot --remote --file=worker/schema.sql",
+    "db:init:local": "wrangler d1 execute knot --local --file=worker/schema.sql"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.1.2",
+    "wrangler": "^4.171.0"
   },
   "overrides": {
     "ws": "^8.23.1"
   },
   "engines": {
     "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "hono": "^4.13.23"
   }
 }

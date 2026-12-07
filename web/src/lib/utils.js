@@ -117,6 +117,7 @@ export function fileKind(mime = '', name = '') {
 export function previewText(message) {
   if (!message) return 'No messages yet';
   if (message.deleted) return 'Message deleted';
+  if (message.locked) return 'Encrypted message';
   switch (message.type) {
     case 'sticker':
       return 'Sticker';

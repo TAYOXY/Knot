@@ -111,6 +111,57 @@ router.get('/rooms/:id', requireAuth, (req, res) => {
   res.json({ room: hydrateRoom({ ...room, ...membership }, req.user.id) });
 });
 
+/* ---------------- room encryption keys ---------------- */
+
+/** Our own copy of the room key, wrapped for our identity key. */
+router.get('/rooms/:id/key', requireAuth, (req, res) => {
+  if (!isMember(req.params.id, req.user.id)) {
+    return res.status(404).json({ error: 'Chat not found' });
+  }
+  const row = db
+    .prepare('SELECT wrapped_key FROM room_keys WHERE room_id = ? AND user_id = ?')
+    .get(req.params.id, req.user.id);
+  res.json({ wrapped: row?.wrapped_key || null });
+});
+
+/** Store the copy of the room key that only we can open. */
+router.put('/rooms/:id/key', requireAuth, (req, res) => {
+  if (!isMember(req.params.id, req.user.id)) {
+    return res.status(404).json({ error: 'Chat not found' });
+  }
+  const wrapped = typeof req.body?.wrapped === 'string' ? req.body.wrapped.slice(0, 8000) : '';
+  if (!wrapped) return res.status(400).json({ error: 'Missing key' });
+
+  db.prepare(
+    `INSERT INTO room_keys (room_id, user_id, wrapped_key, created_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(room_id, user_id) DO UPDATE SET wrapped_key = excluded.wrapped_key`,
+  ).run(req.params.id, req.user.id, wrapped, now());
+  res.json({ ok: true });
+});
+
+/** Hand a wrapped room key to another member (it is still opaque to us). */
+router.put('/rooms/:id/keys/:userId', requireAuth, (req, res) => {
+  if (!isMember(req.params.id, req.user.id)) {
+    return res.status(404).json({ error: 'Chat not found' });
+  }
+  if (!isMember(req.params.id, req.params.userId)) {
+    return res.status(404).json({ error: 'That person is not in this chat' });
+  }
+  const wrapped = typeof req.body?.wrapped === 'string' ? req.body.wrapped.slice(0, 8000) : '';
+  if (!wrapped) return res.status(400).json({ error: 'Missing key' });
+
+  // Never overwrite: everyone's copy should be the same room key, so the
+  // first delivery wins and later members cannot swap it out.
+  const inserted = db
+    .prepare(
+      `INSERT OR IGNORE INTO room_keys (room_id, user_id, wrapped_key, created_at)
+       VALUES (?, ?, ?, ?)`,
+    )
+    .run(req.params.id, req.params.userId, wrapped, now());
+  res.json({ ok: true, stored: inserted.changes > 0 });
+});
+
 router.patch('/rooms/:id', requireAuth, (req, res) => {
   const membership = q.membership().get(req.params.id, req.user.id);
   if (!membership) return res.status(404).json({ error: 'Chat not found' });
@@ -257,10 +308,19 @@ router.post('/invite/:code/join', (req, res) => {
     return res.status(403).json({ error: 'That passphrase is not right.', code: 'bad_passphrase' });
   }
 
+  const publicKey =
+    typeof req.body?.publicKey === 'string' && req.body.publicKey.length <= 4000
+      ? req.body.publicKey
+      : null;
+
   let user = req.user;
   let token = null;
 
   if (user && isMember(room.id, user.id)) {
+    if (publicKey && !user.public_key) {
+      db.prepare('UPDATE users SET public_key = ? WHERE id = ?').run(publicKey, user.id);
+      user = q.userById().get(user.id);
+    }
     return res.json({
       room: hydrateRoom({ ...room, ...q.membership().get(room.id, user.id) }, user.id),
       user: publicUser(user),
@@ -284,11 +344,14 @@ router.post('/invite/:code/join', (req, res) => {
       display_name: displayName,
       avatar_hue: hueFor(displayName),
       is_guest: 1,
+      public_key: publicKey,
+      sealed_private_key: null,
       created_at: now(),
     };
     db.prepare(
-      `INSERT INTO users (id, email, password_hash, display_name, avatar_hue, is_guest, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users
+         (id, email, password_hash, display_name, avatar_hue, is_guest, public_key, sealed_private_key, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       guest.id,
       guest.email,
@@ -296,10 +359,15 @@ router.post('/invite/:code/join', (req, res) => {
       guest.display_name,
       guest.avatar_hue,
       guest.is_guest,
+      guest.public_key,
+      guest.sealed_private_key,
       guest.created_at,
     );
     user = guest;
     token = signToken({ sub: user.id });
+  } else if (publicKey && !user.public_key) {
+    db.prepare('UPDATE users SET public_key = ? WHERE id = ?').run(publicKey, user.id);
+    user = q.userById().get(user.id);
   }
 
   db.prepare(

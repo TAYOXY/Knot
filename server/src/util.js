@@ -17,24 +17,44 @@ export function inviteCode(length = 10) {
 
 /* ---------- passwords ---------- */
 
+export const PBKDF2_ITERATIONS = 120000;
+
 export function hashSecret(secret) {
   const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(String(secret), salt, 64);
-  return `scrypt$${salt.toString('base64url')}$${hash.toString('base64url')}`;
+  const hash = crypto.pbkdf2Sync(String(secret), salt, PBKDF2_ITERATIONS, 32, 'sha256');
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${salt.toString('base64url')}$${hash.toString('base64url')}`;
 }
 
 export function verifySecret(secret, stored) {
   if (!stored) return false;
-  const [scheme, saltB64, hashB64] = String(stored).split('$');
-  if (scheme !== 'scrypt' || !saltB64 || !hashB64) return false;
-  try {
-    const salt = Buffer.from(saltB64, 'base64url');
-    const expected = Buffer.from(hashB64, 'base64url');
-    const actual = crypto.scryptSync(String(secret), salt, expected.length);
-    return crypto.timingSafeEqual(actual, expected);
-  } catch {
-    return false;
+  const parts = String(stored).split('$');
+
+  if (parts[0] === 'pbkdf2') {
+    const iterations = Number(parts[1]);
+    if (!iterations || !parts[2] || !parts[3]) return false;
+    try {
+      const salt = Buffer.from(parts[2], 'base64url');
+      const expected = Buffer.from(parts[3], 'base64url');
+      const actual = crypto.pbkdf2Sync(String(secret), salt, iterations, expected.length, 'sha256');
+      return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+    } catch {
+      return false;
+    }
   }
+
+  // Older local databases used scrypt. Keep verifying them.
+  if (parts[0] === 'scrypt' && parts[1] && parts[2]) {
+    try {
+      const salt = Buffer.from(parts[1], 'base64url');
+      const expected = Buffer.from(parts[2], 'base64url');
+      const actual = crypto.scryptSync(String(secret), salt, expected.length);
+      return crypto.timingSafeEqual(actual, expected);
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 /* ---------- tokens ---------- */

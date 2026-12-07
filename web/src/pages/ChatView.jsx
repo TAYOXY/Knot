@@ -35,6 +35,7 @@ export default function ChatView() {
     refreshRooms,
     notify,
     isOnlineIn,
+    getRoomKey,
   } = useChat();
 
   const room = rooms.find((r) => r.id === roomId);
@@ -324,6 +325,7 @@ export default function ChatView() {
                     message={message}
                     mine={mine}
                     me={user}
+                    roomKey={getRoomKey(room.id)}
                     showAvatar={showAvatar}
                     showName={showName}
                     readByAll={readByAll}

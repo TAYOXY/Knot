@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import { getRoomKey } from '../lib/keys';
 import { cx } from '../lib/utils';
 import Icon from './Icon';
 import Modal from './Modal';
@@ -22,7 +23,8 @@ export default function InviteModal({ open, onClose, room, isOwner, notify, onCh
   }, [open, room?.id]);
 
   if (!room) return null;
-  const link = `${window.location.origin}/join/${room.inviteCode}`;
+  const roomKey = getRoomKey(room.id);
+  const link = `${window.location.origin}/join/${room.inviteCode}${roomKey ? `#k=${roomKey}` : ''}`;
   const shareText = `Join me on Knot — "${room.name}". No phone number needed, just this link: ${link}`;
 
   const copyLink = async () => {
@@ -140,9 +142,9 @@ export default function InviteModal({ open, onClose, room, isOwner, notify, onCh
           </div>
           <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-mist-500">
             <Icon name="shield" size={13} />
-            {room.hasPassphrase
-              ? 'This chat is protected by a passphrase.'
-              : 'No passphrase set — the link alone lets people in.'}
+            {roomKey
+              ? 'The link carries the chat’s encryption key. Share it only with people you trust.'
+              : 'This device does not have the chat key yet, so the link cannot carry it.'}
           </p>
         </div>
 

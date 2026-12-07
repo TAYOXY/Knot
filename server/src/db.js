@@ -9,13 +9,15 @@ db.exec(`
   PRAGMA foreign_keys = ON;
 
   CREATE TABLE IF NOT EXISTS users (
-    id            TEXT PRIMARY KEY,
-    email         TEXT UNIQUE,
-    password_hash TEXT,
-    display_name  TEXT NOT NULL,
-    avatar_hue    INTEGER NOT NULL DEFAULT 200,
-    is_guest      INTEGER NOT NULL DEFAULT 0,
-    created_at    INTEGER NOT NULL
+    id                 TEXT PRIMARY KEY,
+    email              TEXT UNIQUE,
+    password_hash      TEXT,
+    display_name       TEXT NOT NULL,
+    avatar_hue         INTEGER NOT NULL DEFAULT 200,
+    is_guest           INTEGER NOT NULL DEFAULT 0,
+    public_key         TEXT,
+    sealed_private_key TEXT,
+    created_at         INTEGER NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS rooms (
@@ -74,7 +76,24 @@ db.exec(`
     created_at INTEGER NOT NULL,
     PRIMARY KEY (message_id, user_id, emoji)
   );
+
+  CREATE TABLE IF NOT EXISTS room_keys (
+    room_id     TEXT NOT NULL,
+    user_id     TEXT NOT NULL,
+    wrapped_key TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    PRIMARY KEY (room_id, user_id)
+  );
 `);
+
+/* Lightweight migrations for databases created before encryption. */
+const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userColumns.includes('public_key')) {
+  db.exec('ALTER TABLE users ADD COLUMN public_key TEXT');
+}
+if (!userColumns.includes('sealed_private_key')) {
+  db.exec('ALTER TABLE users ADD COLUMN sealed_private_key TEXT');
+}
 
 // A permanent row so system notices ("Maya joined") satisfy the sender FK.
 db.prepare(
@@ -84,15 +103,17 @@ db.prepare(
 
 /* ---------- serializers ---------- */
 
-export function publicUser(row, { withEmail = false } = {}) {
+export function publicUser(row, { withEmail = false, withKeys = false } = {}) {
   if (!row) return null;
-  return {
+  const user = {
     id: row.id,
     displayName: row.display_name,
     avatarHue: row.avatar_hue,
     isGuest: !!row.is_guest,
     email: withEmail ? row.email || null : null,
   };
+  if (withKeys) user.publicKey = row.public_key || null;
+  return user;
 }
 
 export function publicFile(row) {
@@ -190,6 +211,9 @@ export function hydrateMessage(row, { withReply = true } = {}) {
 export function hydrateRoom(row, viewerId) {
   const members = q.membersOf().all(row.id);
   const last = q.lastMessage().get(row.id);
+  const keyHolders = new Set(
+    db.prepare('SELECT user_id FROM room_keys WHERE room_id = ?').all(row.id).map((r) => r.user_id),
+  );
   const unread = db
     .prepare(
       `SELECT COUNT(*) AS n FROM messages
@@ -210,7 +234,8 @@ export function hydrateRoom(row, viewerId) {
     createdAt: row.created_at,
     role: row.role || 'member',
     members: members.map((m) => ({
-      ...publicUser(m),
+      ...publicUser(m, { withKeys: true }),
+      hasKey: keyHolders.has(m.id),
       role: m.role,
       lastReadAt: m.last_read_at,
       joinedAt: m.joined_at,

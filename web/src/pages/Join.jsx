@@ -4,6 +4,8 @@ import Avatar from '../components/Avatar';
 import Icon from '../components/Icon';
 import Logo from '../components/Logo';
 import { api } from '../lib/api';
+import { readInviteKeyFromHash, stashInviteKey } from '../lib/crypto';
+import { acceptStashedInviteKey } from '../lib/keys';
 import { useAuth } from '../state/AuthContext';
 
 export default function Join() {
@@ -38,6 +40,16 @@ export default function Join() {
     };
   }, [code]);
 
+  // The room key arrives in the URL fragment, which never reaches the server.
+  // Keep it for the join round trip, then scrub it from the address bar.
+  useEffect(() => {
+    const key = readInviteKeyFromHash(window.location.hash);
+    if (key) stashInviteKey(code, key);
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, [code]);
+
   const submit = async (event) => {
     event.preventDefault();
     setFormError(null);
@@ -48,8 +60,12 @@ export default function Join() {
         displayName: displayName.trim(),
         passphrase,
       });
-      const target = session?.room?.id ? `/app/${session.room.id}` : '/app';
-      navigate(target, { replace: true });
+      if (session?.room?.id) {
+        await acceptStashedInviteKey(code, session.room.id);
+        navigate(`/app/${session.room.id}`, { replace: true });
+      } else {
+        navigate('/app', { replace: true });
+      }
     } catch (err) {
       setFormError(err.message);
     } finally {

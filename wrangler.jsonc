@@ -1,0 +1,41 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "knot",
+  "main": "worker/src/index.js",
+  "compatibility_date": "2025-11-01",
+
+  "assets": {
+    "directory": "./web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "knot",
+      "database_id": "9c0fc945-58d5-4807-9b28-2bfd34b713e1"
+    }
+  ],
+
+  "kv_namespaces": [
+    {
+      "binding": "FILES",
+      "id": "68ca9b0cdccf4be3901f3c17a8a83dc6"
+    }
+  ],
+
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "RoomHub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomHub"] }],
+
+  "vars": {
+    "MAX_UPLOAD_MB": "20"
+  },
+
+  "triggers": {
+    "crons": ["17 * * * *"]
+  }
+}
