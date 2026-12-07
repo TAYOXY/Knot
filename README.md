@@ -157,6 +157,8 @@ Back up that folder and you have backed up Knot. `data/` is git-ignored. Backups
 
 The Worker lives in `worker/` and is configured by `wrangler.jsonc`.
 
+Live deployment: <https://knot.tescrobotics.workers.dev>
+
 Bindings:
 
 | Binding | Resource | Purpose |

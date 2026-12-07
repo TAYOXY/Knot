@@ -116,7 +116,7 @@ const FEATURES = [
   {
     icon: 'file',
     title: 'Every kind of file',
-    body: 'Photos, videos, documents, PDFs, audio — up to 50 MB each, with inline previews.',
+    body: 'Photos, videos, documents, PDFs, audio — up to 20 MB each, with inline previews.',
   },
   {
     icon: 'offline',
