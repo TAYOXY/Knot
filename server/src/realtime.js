@@ -44,12 +44,17 @@ function roomsForUser(userId) {
   return db.prepare('SELECT room_id FROM members WHERE user_id = ?').all(userId).map((r) => r.room_id);
 }
 
+function touchLastSeen(userId, at = Date.now()) {
+  db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(at, userId);
+}
+
 function attach(ws, user) {
   ws.user = user;
   ws.rooms = new Set(roomsForUser(user.id));
   if (!socketsByUser.has(user.id)) socketsByUser.set(user.id, new Set());
   socketsByUser.get(user.id).add(ws);
   allSockets.add(ws);
+  touchLastSeen(user.id);
 
   const presence = {};
   for (const roomId of ws.rooms) {
@@ -78,12 +83,15 @@ function detach(ws) {
     set.delete(ws);
     if (set.size === 0) {
       socketsByUser.delete(user.id);
+      const lastSeenAt = Date.now();
+      touchLastSeen(user.id, lastSeenAt);
       for (const roomId of ws.rooms || []) {
         broadcastRoom(roomId, 'presence:update', {
           roomId,
           userId: user.id,
           online: false,
           name: user.display_name,
+          lastSeenAt,
         });
       }
     }

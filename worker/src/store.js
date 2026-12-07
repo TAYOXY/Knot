@@ -13,6 +13,7 @@ export function publicUser(row, { withEmail = false, withKeys = false } = {}) {
     avatarHue: row.avatar_hue,
     isGuest: !!row.is_guest,
     email: withEmail ? row.email || null : null,
+    lastSeenAt: row.last_seen_at || 0,
   };
   if (withKeys) user.publicKey = row.public_key || null;
   return user;
@@ -308,13 +309,19 @@ export async function touchRead(db, roomId, userId, at) {
 
 /* ---------------- realtime bridge ---------------- */
 
-function hub(env) {
-  return env.ROOMS.get(env.ROOMS.idFromName('global'));
+/**
+ * One Durable Object instance holds every socket. The suffix is bumped when a
+ * deployed release must start a fresh instance instead of reusing a warm one.
+ */
+export const HUB_NAME = 'global-v3';
+
+export function getHub(env) {
+  return env.ROOMS.get(env.ROOMS.idFromName(HUB_NAME));
 }
 
 async function post(env, body) {
   try {
-    await hub(env).fetch('https://hub.internal/broadcast', {
+    await getHub(env).fetch('https://hub.internal/broadcast', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

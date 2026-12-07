@@ -23,7 +23,7 @@ Both speak the same API, so the web client works with either one.
 - **Group and one-on-one chats** — direct rooms are capped at two members.
 - **Rich messages** — text, emoji, stickers, images, video, audio/voice notes, and arbitrary files.
 - **Sticker studio** — turn an emoji or a photo into a sticker and send it as a PNG.
-- **Message tools** — reply, react, edit, delete, read receipts, typing indicators, presence.
+- **Message tools** — reply, react, edit, delete, read receipts, typing indicators, presence, and last seen.
 - **Offline-first client** — installable PWA with a service worker; recent messages live in IndexedDB, and text sent while offline is queued and delivered on reconnect.
 - **No phone numbers, no SMS, no email server** — invite links are the whole address book.
 
@@ -100,6 +100,7 @@ Invite codes can be rotated at any time; the old link stops working immediately.
 | Attachment name, MIME type, caption | Encrypted inside the message body |
 | Room name, member names, roles | Plaintext |
 | Message type (`text`, `image`, …), timestamps, read state | Plaintext |
+| Last seen timestamps | Plaintext |
 | Ciphertext sizes and upload sizes | Plaintext |
 
 The server never receives a room key, a private key, or a plaintext password.
@@ -157,9 +158,13 @@ Back up that folder and you have backed up Knot. `data/` is git-ignored. Backups
 
 The Worker lives in `worker/` and is configured by `wrangler.jsonc`.
 
-Live deployment: <https://knot.tescrobotics.workers.dev>
+Public app (Cloudflare Pages): <https://knot-chat.pages.dev>
 
-Bindings:
+Worker backend: <https://knot.tescrobotics.workers.dev>
+
+The Pages deployment is a thin same-origin frontend: it serves the built client and proxies `/api/*` and `/ws` to the Worker. The Worker still owns D1, KV, the Durable Object and static fallback assets, so the API, cookies, CSP and WebSocket behaviour are identical on both URLs.
+
+Bindings (Worker):
 
 | Binding | Resource | Purpose |
 | --- | --- | --- |
@@ -178,11 +183,25 @@ npm run build
 # Create the tables in the remote database
 npm run db:init
 
+# Existing databases created before last seen: add the column once
+npx wrangler d1 execute knot --remote \
+  --command "ALTER TABLE users ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0"
+
 # Store the token signing secret (paste a long random value)
 npx wrangler secret put JWT_SECRET
 
 npm run worker:deploy
 ```
+
+Deploy the Pages frontend (the project already exists):
+
+```bash
+npm run pages:deploy
+```
+
+`pages:deploy` builds `web/dist`, assembles `.pages-dist` with `pages/_worker.js`, and uploads it to the `knot-chat` Pages project. The proxy target is the Worker URL in `pages/_worker.js`; update it if you deploy the Worker under a different hostname.
+
+`npm run pages:dev` runs the same bundle locally. It copies the bundle to a temporary directory first so Wrangler does not pick up the Worker's D1/KV/Durable Object bindings from the repository root.
 
 Local Worker development (uses a local D1 and KV):
 
@@ -218,6 +237,9 @@ npm run worker:dev
 | `npm run preview` | Build, then start |
 | `npm run worker:dev` | Build, then run the Worker locally with Wrangler |
 | `npm run worker:deploy` | Build, then deploy the Worker |
+| `npm run pages:build` | Build the client and assemble `.pages-dist` |
+| `npm run pages:dev` | Build and run the Pages bundle locally |
+| `npm run pages:deploy` | Build and deploy to `knot-chat.pages.dev` |
 | `npm run db:init` | Apply `worker/schema.sql` to remote D1 |
 | `npm run db:init:local` | Apply the schema to local D1 |
 
@@ -229,11 +251,16 @@ npm run worker:dev
 worker/
   src/
     index.js         Hono app: auth, rooms, messages, uploads, static assets
-    realtime.js      Durable Object WebSocket hub
+    realtime.js      Durable Object WebSocket hub, presence and last seen
     security.js      WebCrypto PBKDF2, HMAC JWTs, ids
     store.js         D1 queries + JSON serialisers
   schema.sql         D1 schema
+pages/
+  _worker.js         Pages entry: static assets + /api and /ws proxy
 wrangler.jsonc       Worker, D1, KV, DO and asset bindings
+scripts/
+  build-pages.mjs    Assemble .pages-dist
+  pages-dev.mjs      Run the Pages bundle locally without Worker bindings
 server/
   src/
     index.js         Express app, static SPA serving, security headers

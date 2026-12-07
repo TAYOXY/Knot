@@ -320,7 +320,20 @@ async function main() {
   await waitFor(aliceSock.events, 'read:update', (d) => d.userId === bobId);
   ok('read receipt relayed', true);
 
+  const roomList = await call('/rooms', { token: aliceToken });
+  const bobMember = roomList.data.rooms
+    .find((r) => r.id === roomId)
+    ?.members.find((m) => m.id === bobId);
+  ok('members expose last seen', Number(bobMember?.lastSeenAt) > 0);
+
   bobSock.ws.close();
+  const bobOffline = await waitFor(
+    aliceSock.events,
+    'presence:update',
+    (d) => d.roomId === roomId && d.userId === bobId && d.online === false,
+  );
+  ok('disconnect broadcasts last seen', Number(bobOffline.lastSeenAt) > 0);
+
   aliceSock.ws.close();
 
   console.log('\nLeave / delete / upgrade');

@@ -2,6 +2,7 @@ node_modules/
 data/
 web/dist/
 .wrangler/
+.pages-dist/
 .dev.vars
 *.log
 .env

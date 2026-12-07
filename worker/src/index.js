@@ -27,6 +27,7 @@ import {
   emitToRoom,
   emitToUser,
   getFileById,
+  getHub,
   getMembership,
   getMessageById,
   getRoomByCode,
@@ -969,9 +970,7 @@ app.get('/api/files/:id', async (c) => {
 
 /* ---------------- realtime + static ---------------- */
 
-app.get('/ws', (c) =>
-  c.env.ROOMS.get(c.env.ROOMS.idFromName('global')).fetch(c.req.raw),
-);
+app.get('/ws', (c) => getHub(c.env).fetch(c.req.raw));
 
 app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404));
 

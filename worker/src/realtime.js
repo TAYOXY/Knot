@@ -65,11 +65,11 @@ export class RoomHub {
     });
     ws.addEventListener('close', () => {
       clearTimeout(authTimer);
-      this.detach(ws);
+      this.detach(ws).catch(() => {});
     });
     ws.addEventListener('error', () => {
       clearTimeout(authTimer);
-      this.detach(ws);
+      this.detach(ws).catch(() => {});
     });
 
     if (queryToken) {
@@ -118,6 +118,16 @@ export class RoomHub {
     if (!this.byUser.has(user.id)) this.byUser.set(user.id, new Set());
     this.byUser.get(user.id).add(ws);
 
+    const onlineAt = Date.now();
+    try {
+      await this.env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?')
+        .bind(onlineAt, user.id)
+        .run();
+    } catch {
+      /* presence still works if the timestamp write fails */
+    }
+    user.last_seen_at = onlineAt;
+
     // Who else is online *and* in the same rooms?
     const presence = {};
     const online = [...this.byUser.keys()].filter(
@@ -153,29 +163,43 @@ export class RoomHub {
     return true;
   }
 
-  detach(ws) {
+  async detach(ws) {
     if (!ws.user) {
       this.sockets.delete(ws);
       return;
     }
     const user = ws.user;
+    ws.user = null;
     const set = this.byUser.get(user.id);
     if (set) {
       set.delete(ws);
       if (set.size === 0) {
         this.byUser.delete(user.id);
+        const lastSeenAt = Date.now();
+        try {
+          await this.env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?')
+            .bind(lastSeenAt, user.id)
+            .run();
+        } catch {
+          /* the last-seen write must not block cleanup */
+        }
         for (const roomId of ws.rooms || []) {
           this.broadcast({
             scope: 'room',
             roomId,
             event: 'presence:update',
-            data: { roomId, userId: user.id, online: false, name: user.display_name },
+            data: {
+              roomId,
+              userId: user.id,
+              online: false,
+              name: user.display_name,
+              lastSeenAt,
+            },
           });
         }
       }
     }
     this.sockets.delete(ws);
-    ws.user = null;
   }
 
   async onMessage(ws, raw) {

@@ -692,13 +692,27 @@ export function ChatProvider({ children }) {
     socket.io.on('reconnect_attempt', () => setStatus('connecting'));
 
     socket.on('presence:init', (payload) => setPresence(payload?.presence || {}));
-    socket.on('presence:update', ({ roomId, userId, online }) => {
+    socket.on('presence:update', ({ roomId, userId, online, lastSeenAt }) => {
       setPresence((prev) => {
         const set = new Set(prev[roomId] || []);
         if (online) set.add(userId);
         else set.delete(userId);
         return { ...prev, [roomId]: [...set] };
       });
+      if (!online && lastSeenAt) {
+        setRooms((prev) =>
+          prev.map((room) =>
+            room.id === roomId
+              ? {
+                  ...room,
+                  members: room.members?.map((member) =>
+                    member.id === userId ? { ...member, lastSeenAt } : member,
+                  ),
+                }
+              : room,
+          ),
+        );
+      }
     });
 
     socket.on('message:new', ({ message }) => applyIncoming(message));

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../state/AuthContext';
 import { useChat } from '../state/ChatContext';
-import { cx, dayLabel, startOfDay } from '../lib/utils';
+import { cx, dayLabel, formatLastSeen, startOfDay } from '../lib/utils';
 import Avatar from '../components/Avatar';
 import Composer from '../components/Composer';
 import Icon from '../components/Icon';
@@ -48,6 +48,12 @@ export default function ChatView() {
   const [infoOpen, setInfoOpen] = useState(false);
   const [lightbox, setLightbox] = useState(null);
   const [showJump, setShowJump] = useState(false);
+  const [, setClockTick] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => setClockTick((tick) => tick + 1), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const scrollRef = useRef(null);
   const atBottomRef = useRef(true);
@@ -164,7 +170,9 @@ export default function ChatView() {
     : direct
       ? otherOnline
         ? 'Online now'
-        : 'Offline'
+        : other?.lastSeenAt
+          ? formatLastSeen(other.lastSeenAt)
+          : 'Offline'
       : `${room.members.length} ${room.members.length === 1 ? 'member' : 'members'} · ${onlineCount} online`;
 
   let lastDay = null;

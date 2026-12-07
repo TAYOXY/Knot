@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
   is_guest           INTEGER NOT NULL DEFAULT 0,
   public_key         TEXT,
   sealed_private_key TEXT,
+  last_seen_at       INTEGER NOT NULL DEFAULT 0,
   created_at         INTEGER NOT NULL
 );
 

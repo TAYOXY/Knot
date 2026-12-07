@@ -24,6 +24,27 @@ export const formatTime = (ts) => timeFmt.format(new Date(ts));
 export const formatDate = (ts) => dateFmt.format(new Date(ts));
 export const formatFullDate = (ts) => fullDateFmt.format(new Date(ts));
 
+export function formatLastSeen(ts) {
+  const value = Number(ts) || 0;
+  if (!value) return 'Last seen recently';
+  const now = Date.now();
+  const diff = Math.max(0, now - value);
+  if (diff < 60_000) return 'Last seen just now';
+
+  const today = startOfDay(now);
+  const day = startOfDay(value);
+  if (day === today) {
+    if (diff < 3_600_000) return `Last seen ${Math.floor(diff / 60_000)}m ago`;
+    return `Last seen today at ${formatTime(value)}`;
+  }
+  if (today - day === 86_400_000) return `Last seen yesterday at ${formatTime(value)}`;
+  if (today - day < 7 * 86_400_000) {
+    const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' }).format(new Date(value));
+    return `Last seen ${weekday} at ${formatTime(value)}`;
+  }
+  return `Last seen ${formatDate(value)}`;
+}
+
 export function startOfDay(ts) {
   const d = new Date(ts);
   d.setHours(0, 0, 0, 0);

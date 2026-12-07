@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { api } from '../lib/api';
 import { useAuth } from '../state/AuthContext';
 import { useChat } from '../state/ChatContext';
-import { cx } from '../lib/utils';
+import { cx, formatLastSeen } from '../lib/utils';
 import Avatar from './Avatar';
 import Icon from './Icon';
 import InviteModal from './InviteModal';
@@ -116,7 +116,13 @@ export default function RoomInfoModal({ open, onClose, room, onLeave }) {
                       ) : null}
                     </div>
                     <div className="text-[11px] text-mist-600">
-                      {isOnlineIn(room.id, member.id) ? 'Online now' : member.isGuest ? 'Guest' : 'Member'}
+                      {isOnlineIn(room.id, member.id)
+                        ? 'Online now'
+                        : member.lastSeenAt
+                          ? formatLastSeen(member.lastSeenAt)
+                          : member.isGuest
+                            ? 'Guest'
+                            : 'Member'}
                     </div>
                   </div>
                   {member.id === user?.id ? (

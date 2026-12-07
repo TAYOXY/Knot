@@ -17,6 +17,9 @@
     "preview": "npm run build && npm run start",
     "worker:dev": "npm run build && wrangler dev",
     "worker:deploy": "npm run build && wrangler deploy",
+    "pages:build": "npm run build && node scripts/build-pages.mjs",
+    "pages:dev": "npm run pages:build && node scripts/pages-dev.mjs",
+    "pages:deploy": "npm run pages:build && wrangler pages deploy .pages-dist --project-name knot-chat --commit-dirty=true",
     "db:init": "wrangler d1 execute knot --remote --file=worker/schema.sql",
     "db:init:local": "wrangler d1 execute knot --local --file=worker/schema.sql"
   },

@@ -17,6 +17,7 @@ db.exec(`
     is_guest           INTEGER NOT NULL DEFAULT 0,
     public_key         TEXT,
     sealed_private_key TEXT,
+    last_seen_at       INTEGER NOT NULL DEFAULT 0,
     created_at         INTEGER NOT NULL
   );
 
@@ -94,6 +95,9 @@ if (!userColumns.includes('public_key')) {
 if (!userColumns.includes('sealed_private_key')) {
   db.exec('ALTER TABLE users ADD COLUMN sealed_private_key TEXT');
 }
+if (!userColumns.includes('last_seen_at')) {
+  db.exec('ALTER TABLE users ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0');
+}
 
 // A permanent row so system notices ("Maya joined") satisfy the sender FK.
 db.prepare(
@@ -111,6 +115,7 @@ export function publicUser(row, { withEmail = false, withKeys = false } = {}) {
     avatarHue: row.avatar_hue,
     isGuest: !!row.is_guest,
     email: withEmail ? row.email || null : null,
+    lastSeenAt: row.last_seen_at || 0,
   };
   if (withKeys) user.publicKey = row.public_key || null;
   return user;
